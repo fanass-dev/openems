@@ -5,7 +5,7 @@ import org.osgi.service.metatype.annotations.ObjectClassDefinition;
 
 @ObjectClassDefinition(//
 		name = "Controller Api Eos Measurement", //
-		description = "Liest periodisch die kumulierten Energiezaehlerstaende (PV-Erzeugung, Verbrauch, "
+		description = "Liest periodisch die kumulierten Energiezaehlerstaende (PV-Erzeugung, Grundlast, "
 				+ "Netzbezug, Netzeinspeisung) sowie die aktuelle Batterieleistung/-SoC aus '_sum' und sendet "
 				+ "sie ueber eine Bridge.Eos-Instanz an ein Akkudoktor-EOS-System. Die Key-Namen muessen exakt "
 				+ "mit den in EOS' eigener Konfiguration verwendeten Measurement-Keys uebereinstimmen "
@@ -35,10 +35,20 @@ import org.osgi.service.metatype.annotations.ObjectClassDefinition;
 					+ "EOS' pv_production_emr_keys). Quelle: _sum/ProductionActiveEnergy.")
 	String pvProductionKey() default "pv_total-production-kwh";
 
-	@AttributeDefinition(name = "Verbrauch Key", //
-			description = "EOS-Measurement-Key fuer den kumulierten Verbrauch (entspricht einem Eintrag in "
-					+ "EOS' load_emr_keys). Quelle: _sum/ConsumptionActiveEnergy.")
-	String consumptionKey() default "hausverbrauch-kwh";
+	@AttributeDefinition(name = "Grundlast Key", //
+			description = "EOS-Measurement-Key fuer die kumulierte Grundlast (entspricht einem Eintrag in "
+					+ "EOS' load_emr_keys). Quelle: _sum/ConsumptionActiveEnergy abzueglich der "
+					+ "ActiveProductionEnergy aller unter 'Abzuziehende Komponenten' eingetragenen "
+					+ "Komponenten (z. B. Wallbox).")
+	String consumptionKey() default "grundlast-kwh";
+
+	@AttributeDefinition(name = "Abzuziehende Komponenten", //
+			description = "Component-IDs (z. B. Wallboxen), deren ActiveProductionEnergy vom Verbrauch "
+					+ "abgezogen wird, bevor er als Grundlast an EOS gesendet wird. Ist der Wert einer "
+					+ "dieser Komponenten nicht verfuegbar, wird die Grundlast in diesem Intervall nicht "
+					+ "gesendet. Leer = Gesamtverbrauch wird gesendet.", //
+			required = false)
+	String[] excludeComponentIds() default { "evcs0" };
 
 	@AttributeDefinition(name = "Netzbezug Key", //
 			description = "EOS-Measurement-Key fuer den kumulierten Netzbezug (entspricht einem Eintrag in "

@@ -15,6 +15,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import io.openems.common.exceptions.OpenemsError.OpenemsNamedException;
+import io.openems.common.types.ChannelAddress;
 import io.openems.edge.bridge.eos.BridgeEos;
 import io.openems.edge.common.component.AbstractOpenemsComponent;
 import io.openems.edge.common.component.ComponentManager;
@@ -54,6 +55,8 @@ public class ControllerApiEosMeasurementImpl extends AbstractOpenemsComponent
 
 	private Config config;
 	private int cyclesSinceLastPush = 0;
+	/** Last base load value [Wh_&Sigma;], see {@link #calculateBaseLoadEnergy()}. */
+	private Long lastBaseLoadEnergy = null;
 
 	public ControllerApiEosMeasurementImpl() {
 		super(//
@@ -79,6 +82,8 @@ public class ControllerApiEosMeasurementImpl extends AbstractOpenemsComponent
 		// force an immediate push after activation/reconfiguration, instead of
 		// waiting a full pushEveryCycles interval
 		this.cyclesSinceLastPush = config.pushEveryCycles();
+		// key or excluded components may have changed - start a fresh series
+		this.lastBaseLoadEnergy = null;
 		if (OpenemsComponent.updateReferenceFilter(this.cm, this.servicePid(), "bridgeEos", config.bridgeEos_id())) {
 			return;
 		}
@@ -100,9 +105,10 @@ public class ControllerApiEosMeasurementImpl extends AbstractOpenemsComponent
 
 		var now = Instant.now(this.componentManager.getClock());
 
-		// cumulated Energy-Meter-Reading keys - Wh_Sigma -> kWh
+		// cumulated Energy-Meter-Reading keys - Wh_Sigma -> kWh; consumption is sent
+		// as base load, i.e. without excludeComponentIds (e.g. the EVCS)
 		this.pushKwh(this.config.pvProductionKey(), this.sum.getProductionActiveEnergy().get(), now);
-		this.pushKwh(this.config.consumptionKey(), this.sum.getConsumptionActiveEnergy().get(), now);
+		this.pushKwh(this.config.consumptionKey(), this.calculateBaseLoadEnergy(), now);
 		this.pushKwh(this.config.gridImportKey(), this.sum.getGridBuyActiveEnergy().get(), now);
 		this.pushKwh(this.config.gridExportKey(), this.sum.getGridSellActiveEnergy().get(), now);
 
@@ -118,6 +124,51 @@ public class ControllerApiEosMeasurementImpl extends AbstractOpenemsComponent
 		if (soc != null) {
 			this.pushValue(this.config.batterySocKey(), soc / 100.0, now);
 		}
+	}
+
+	/**
+	 * Calculates the cumulated base load ("Grundlast"): Sum consumption minus the
+	 * ActiveProductionEnergy of all {@link Config#excludeComponentIds()} (e.g. the
+	 * EVCS).
+	 *
+	 * <p>
+	 * Returns null - i.e. nothing is pushed this interval - if any input is
+	 * unavailable, instead of falling back to the full consumption, which would
+	 * show up in EOS as a spurious load jump. The result is also clamped to never
+	 * fall below the last returned value: Sum and the EVCS are measured/polled
+	 * independently, so their difference can dip slightly, while EOS expects a
+	 * monotonically rising meter reading.
+	 *
+	 * @return the base load in Wh_&Sigma;, or null
+	 */
+	private Long calculateBaseLoadEnergy() {
+		var result = this.sum.getConsumptionActiveEnergy().get();
+		if (result == null) {
+			return null;
+		}
+		for (var id : this.config.excludeComponentIds()) {
+			if (id == null || id.isBlank()) {
+				continue;
+			}
+			final Object value;
+			try {
+				value = this.componentManager.getChannel(new ChannelAddress(id.trim(), "ActiveProductionEnergy"))
+						.value().get();
+			} catch (OpenemsNamedException | IllegalArgumentException e) {
+				this.logWarn(this.log, "Grundlast nicht gesendet - Kanal [" + id.trim()
+						+ "/ActiveProductionEnergy] nicht verfuegbar: " + e.getMessage());
+				return null;
+			}
+			if (!(value instanceof Number energy)) {
+				return null;
+			}
+			result -= energy.longValue();
+		}
+		if (this.lastBaseLoadEnergy != null && result < this.lastBaseLoadEnergy) {
+			result = this.lastBaseLoadEnergy;
+		}
+		this.lastBaseLoadEnergy = result;
+		return result;
 	}
 
 	/**
