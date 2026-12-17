@@ -20,14 +20,37 @@ nicht in der Bridge - siehe `io.openems.edge.bridge.eos/readme.adoc`.
 |Config-Feld |OpenEMS-Quelle |Entspricht in EOS' MeasurementCommonSettings
 
 |PV-Produktion Key |`_sum/ProductionActiveEnergy` |Eintrag in `pv_production_emr_keys`
-|Verbrauch Key |`_sum/ConsumptionActiveEnergy` |Eintrag in `load_emr_keys`
+|Grundlast Key |`_sum/ConsumptionActiveEnergy` minus `<id>/ActiveProductionEnergy` aller `excludeComponentIds` |Eintrag in `load_emr_keys`
 |Netzbezug Key |`_sum/GridBuyActiveEnergy` |Eintrag in `grid_import_emr_keys`
 |Netzeinspeisung Key |`_sum/GridSellActiveEnergy` |Eintrag in `grid_export_emr_keys`
 |===
 
-Alle vier `_sum`-Kanaele sind in Wh_Σ (kumuliert), werden vor dem Senden
+Alle Werte sind in Wh_Σ (kumuliert), werden vor dem Senden
 durch 1000 geteilt (EOS erwartet kWh laut eigener Doku: *"Verwenden Sie
 ausschliesslich tatsaechliche Messwerte in kWh"*).
+
+=== Grundlast statt Gesamtverbrauch
+
+`_sum/ConsumptionActiveEnergy` enthaelt *alle* Verbraucher, auch die
+Wallbox. An EOS wird stattdessen die Grundlast gesendet (Standard-Key
+`grundlast-kwh`, frueher `hausverbrauch-kwh` mit dem Gesamtverbrauch):
+Gesamtverbrauch minus `ActiveProductionEnergy` aller in
+`excludeComponentIds` eingetragenen Komponenten (Standard `evcs0`; bei der
+go-e ist `ActiveProductionEnergy` die geladene Energie, siehe deren
+readme). Entspricht der "Sonstiger Verbrauch"-Berechnung der OpenEMS-UI
+(`Utils.calculateOtherConsumptionTotal`).
+
+* Ist der Wert einer dieser Komponenten nicht verfuegbar (z. B. kurz nach
+  Neustart, bevor der Energiezaehler aus Timedata geladen ist), wird die
+  Grundlast in diesem Intervall **nicht** gesendet - statt ersatzweise den
+  Gesamtverbrauch zu schicken, was in EOS als falscher Lastsprung
+  ankaeme. Fehlt die Komponente ganz, wird zusaetzlich gewarnt.
+* Die Differenz zweier unabhaengig gemessener Zaehler kann kurz leicht
+  sinken (Sum wird jeden Cycle bilanziert, die Wallbox seltener gepollt).
+  Der gesendete Wert wird daher nie kleiner als der zuletzt gesendete
+  (zurueckgesetzt bei Neustart/Config-Aenderung).
+* Auf EOS-Seite muss `grundlast-kwh` in `load_emr_keys` eingetragen und
+  `hausverbrauch-kwh` dort entfernt werden.
 
 === Batterie (Momentanwerte, nicht kumuliert)
 
@@ -85,7 +108,7 @@ bewusst (noch) nicht bedient.
 
 * Eine aktive `Bridge.Eos`-Instanz (Component-ID passend in `Bridge-EOS-ID`
   eingetragen).
-* Die vier Key-Namen muessen mit der EOS-Konfiguration abgeglichen sein
+* Alle Key-Namen muessen mit der EOS-Konfiguration abgeglichen sein
   (siehe oben).
 
 == Bekannte Einschraenkungen / offene Punkte
